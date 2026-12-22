@@ -24,7 +24,7 @@ flowchart LR
 
 ## Setup
 
-Needs Python 3.11 or newer and a [Claude API key](https://platform.claude.com). API usage is paid, so set a spend limit first.
+Needs Python 3.10 or newer and a [Claude API key](https://platform.claude.com). API usage is paid, so set a spend limit first.
 
 ```bash
 python -m venv .venv
