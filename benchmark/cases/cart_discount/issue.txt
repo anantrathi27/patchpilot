@@ -1,0 +1,1 @@
+Customers with a coupon are charged the wrong total when an order also has shipping.

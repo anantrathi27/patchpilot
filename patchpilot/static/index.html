@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PatchPilot</title>
+<style>
+:root { --ink:#17211d; --soft:#5a6861; --line:#d5ddd8; --paper:#f3f6f4; --card:#fff; --go:#0b6b4b; --bad:#b3322b; --mono:ui-monospace,Consolas,Menlo,monospace; }
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.5 system-ui,"Segoe UI",sans-serif; color:var(--ink); background:var(--paper); }
+header { padding:18px 24px; background:var(--ink); color:#fff; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+h1 { margin:0; font-size:21px; } header p { margin:0; color:#bccac3; }
+h2 { font-size:15px; margin:0 0 10px; }
+main { display:grid; grid-template-columns:260px minmax(0,1fr) minmax(0,1fr); gap:20px; padding:20px 24px; align-items:start; }
+section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; min-width:0; }
+.case { display:block; width:100%; text-align:left; border:0; border-left:3px solid transparent; background:none; padding:7px 9px; font:13px var(--mono); cursor:pointer; color:var(--ink); }
+.case:hover { background:var(--paper); } .case[aria-pressed=true] { border-color:var(--go); background:#e5f1ec; }
+#issue { min-height:44px; color:var(--soft); margin:0 0 12px; }
+.controls { display:flex; gap:10px; margin-bottom:14px; flex-wrap:wrap; align-items:center; }
+button.main { background:var(--go); color:#fff; border:0; border-radius:6px; padding:9px 16px; font:600 14px system-ui; cursor:pointer; }
+button:disabled { opacity:.5; cursor:default; }
+select,input { font:14px system-ui; padding:8px; border:1px solid #a9b6af; border-radius:6px; background:#fff; color:var(--ink); }
+:focus-visible { outline:3px solid #5bb596; outline-offset:1px; }
+.step { border-top:1px solid var(--line); padding:9px 0; }
+.step summary { cursor:pointer; font:13px var(--mono); overflow-wrap:anywhere; }
+.step.fail summary { color:var(--bad); } .step.pass summary { color:var(--go); font-weight:700; }
+.note { white-space:pre-wrap; overflow-wrap:anywhere; }
+pre { font:12.5px/1.5 var(--mono); background:var(--paper); padding:10px; border-radius:6px; overflow:auto; max-height:360px; margin:8px 0 0; }
+.add { color:var(--go); } .del { color:var(--bad); }
+#verdict { font-size:19px; font-weight:700; margin:0; } #verdict.ok { color:var(--go); } #verdict.no { color:var(--bad); }
+#stats { color:var(--soft); margin:2px 0 8px; }
+#chat { margin-top:18px; border-top:1px solid var(--line); padding-top:14px; }
+#chat form { display:flex; gap:8px; margin-top:10px; } #chat input { flex:1; min-width:0; }
+.q { font-weight:600; margin:10px 0 2px; } .a { white-space:pre-wrap; margin:0; overflow-wrap:anywhere; }
+@media (max-width:1000px) { main { grid-template-columns:minmax(0,1fr); padding:14px; } #cases { display:grid; grid-template-columns:1fr 1fr; } .case { overflow-wrap:anywhere; } }
+</style>
+</head>
+<body>
+<header><h1>PatchPilot</h1><p>Finds the bug, writes the patch, proves it with tests.</p></header>
+<main>
+  <section><h2>Broken projects</h2><div id="cases"></div></section>
+  <section>
+    <h2>Agent run</h2>
+    <p id="issue">Choose a broken project.</p>
+    <div class="controls">
+      <button class="main" id="start" disabled>Fix this bug</button>
+      <label>Prompt <select id="prompt"><option value="guided">Guided</option><option value="basic">Basic</option></select></label>
+    </div>
+    <div id="log" aria-live="polite"></div>
+  </section>
+  <section>
+    <h2>Result</h2>
+    <p id="verdict">No run yet</p>
+    <p id="stats">The patch is checked on a clean copy, with tests the agent never saw.</p>
+    <pre id="diff" hidden></pre>
+    <div id="chat" hidden>
+      <h2>Ask about this fix</h2><div id="answers" aria-live="polite"></div>
+      <form><input aria-label="Question" placeholder="Why did the original code fail?" maxlength="2000" required><button class="main">Ask</button></form>
+    </div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+let selected = null, runId = null, busy = false;
+
+async function problem(r) {
+  const body = await r.json().catch(() => ({}));
+  return typeof body.detail === "string" ? body.detail : `Request failed (${r.status})`;
+}
+function verdict(text, cls = "") { $("#verdict").textContent = text; $("#verdict").className = cls; }
+
+async function loadCases() {
+  const r = await fetch("/api/cases");
+  if (!r.ok) throw new Error(await problem(r));
+  for (const c of await r.json()) {
+    const b = make("button", "case", c.name);
+    b.setAttribute("aria-pressed", "false");
+    b.onclick = () => {
+      if (busy) return;
+      selected = c.name;
+      document.querySelectorAll(".case").forEach(x => x.setAttribute("aria-pressed", x === b));
+      $("#issue").textContent = c.issue;
+      $("#start").disabled = false;
+    };
+    $("#cases").append(b);
+  }
+}
+
+function showEvent(e) {
+  if (e.type === "text") { $("#log").append(make("div", "step note", e.text)); return; }
+  if (e.type === "tool") {
+    const d = make("details", "step");
+    let label = `${e.name} ${e.input.path || e.input.text || ""}`;
+    if (e.name === "run_tests") {
+      const ok = e.output.startsWith("PASSED");
+      d.classList.add(ok ? "pass" : "fail"); label += ok ? "passed" : "failed";
+    } else if (e.error) { d.classList.add("fail"); label += " (error)"; }
+    d.append(make("summary", "", label), make("pre", "", e.output));
+    $("#log").append(d); return;
+  }
+  if (e.type === "error") { verdict("Run stopped", "no"); $("#stats").textContent = e.message; return; }
+  runId = e.id;
+  const names = { not_fixed: "Not fixed", step_limit: "Stopped at step limit", truncated: "Reply was cut off", refused: "Claude declined" };
+  verdict(e.verified ? "Fixed and verified" : names[e.status] || e.status, e.verified ? "ok" : "no");
+  $("#stats").textContent = `${e.steps} steps, ${e.seconds}s, ${(e.input_tokens + e.output_tokens).toLocaleString()} tokens`;
+  $("#diff").hidden = !e.diff;
+  $("#diff").replaceChildren(...e.diff.split("\n").map(l =>
+    make("div", /^\+(?!\+\+)/.test(l) ? "add" : /^-(?!--)/.test(l) ? "del" : "", l || " ")));
+  $("#chat").hidden = false;
+}
+
+$("#start").onclick = async () => {
+  busy = true; runId = null;
+  $("#start").disabled = true; $("#log").replaceChildren(); $("#answers").replaceChildren();
+  $("#diff").hidden = $("#chat").hidden = true;
+  verdict("Working"); $("#stats").textContent = "Claude is investigating.";
+  let finished = false;
+  try {
+    const r = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ case: selected, prompt: $("#prompt").value }) });
+    if (!r.ok) throw new Error(await problem(r));
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n"); buffer = lines.pop();
+      for (const line of lines) { const e = JSON.parse(line); finished ||= e.type === "result" || e.type === "error"; showEvent(e); }
+    }
+    if (!finished) throw new Error("The connection closed before the run finished.");
+  } catch (err) { showEvent({ type: "error", message: err.message }); }
+  busy = false; $("#start").disabled = false;
+};
+
+$("#chat form").onsubmit = async ev => {
+  ev.preventDefault();
+  const input = $("#chat input"), button = $("#chat button"), question = input.value.trim();
+  if (!question) return;
+  const answer = make("p", "a", "Thinking");
+  $("#answers").append(make("p", "q", question), answer);
+  input.value = ""; button.disabled = true;
+  try {
+    const r = await fetch(`/api/runs/${runId}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    answer.textContent = r.ok ? (await r.json()).answer : await problem(r);
+  } catch (err) { answer.textContent = err.message; }
+  button.disabled = false; input.focus();
+};
+
+loadCases().catch(err => { $("#issue").textContent = err.message; });
+</script>
+</body>
+</html>

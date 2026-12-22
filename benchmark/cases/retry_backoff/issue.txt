@@ -1,0 +1,1 @@
+Failed payments look successful because the error disappears.

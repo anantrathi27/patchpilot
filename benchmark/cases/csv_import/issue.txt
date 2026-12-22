@@ -1,0 +1,1 @@
+Importing contacts breaks when a company name contains a comma.

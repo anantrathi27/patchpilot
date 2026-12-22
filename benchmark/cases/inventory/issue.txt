@@ -1,0 +1,1 @@
+Stock added to one warehouse appears in every warehouse.
